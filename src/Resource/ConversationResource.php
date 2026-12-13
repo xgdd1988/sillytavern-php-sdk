@@ -352,11 +352,15 @@ class ConversationResource extends AbstractResource
 
         if (isset($response['error'])) {
             $error = $response['error'];
-            if (is_array($error) && isset($error['message'])) {
+            if (is_array($error) && isset($error['message']) && is_scalar($error['message'])) {
                 throw new SillyTavernException('Generation failed: ' . (string) $error['message']);
             }
 
-            throw new SillyTavernException('Generation failed: ' . (string) (is_scalar($error) ? $error : json_encode($error)));
+            $detail = is_scalar($error)
+                ? (string) $error
+                : json_encode($error, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+            throw new SillyTavernException('Generation failed: ' . ($detail === false ? 'Unknown error' : $detail));
         }
 
         $choices = $response['choices'] ?? null;

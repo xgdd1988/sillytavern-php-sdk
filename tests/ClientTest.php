@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 namespace SillyTavern\SDK\Tests;
 
+use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Psr7\Response;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 use SillyTavern\SDK\Client;
+use SillyTavern\SDK\Exception\ApiException;
 
 class ClientTest extends TestCase
 {
@@ -162,6 +166,68 @@ class ClientTest extends TestCase
         $this->expectException(\SillyTavern\SDK\Exception\SillyTavernException::class);
 
         Client::singleAccount('http://192.168.1.121');
+    }
+
+    public function testStructuredErrorObjectIsReadableWithoutWarning(): void
+    {
+        $mock = new MockHandler([
+            new Response(200, [], '{"token":"test-token"}'),
+            new Response(400, [], '{"error":{"message":"Model not found","code":"model_not_found"}}'),
+        ]);
+        $client = new Client('http://example.com:8000', ['handler' => HandlerStack::create($mock)]);
+
+        $warnings = [];
+        set_error_handler(static function (int $severity, string $message) use (&$warnings): bool {
+            if ($severity === E_WARNING || $severity === E_NOTICE) {
+                $warnings[] = $message;
+            }
+
+            return true;
+        });
+
+        try {
+            $client->post('/api/backends/chat-completions/generate', ['model' => 'bad-model']);
+            $this->fail('Expected ApiException was not thrown.');
+        } catch (ApiException $e) {
+            $this->assertSame(400, $e->statusCode);
+            $this->assertStringContainsString('Model not found', $e->getMessage());
+        } finally {
+            restore_error_handler();
+        }
+
+        $this->assertSame([], $warnings, 'Structured API errors must not emit PHP warnings.');
+    }
+
+    public function testScalarErrorStringIsPreserved(): void
+    {
+        $mock = new MockHandler([
+            new Response(200, [], '{"token":"test-token"}'),
+            new Response(403, [], '{"error":"Forbidden"}'),
+        ]);
+        $client = new Client('http://example.com:8000', ['handler' => HandlerStack::create($mock)]);
+
+        try {
+            $client->post('/api/test');
+            $this->fail('Expected ApiException was not thrown.');
+        } catch (ApiException $e) {
+            $this->assertSame('Forbidden', $e->getMessage());
+        }
+    }
+
+    public function testStructuredErrorWithScalarMessageIsReadable(): void
+    {
+        $mock = new MockHandler([
+            new Response(200, [], '{"token":"test-token"}'),
+            new Response(500, [], '{"error":{"message":"Upstream failure","detail":{"code":42}}}'),
+        ]);
+        $client = new Client('http://example.com:8000', ['handler' => HandlerStack::create($mock)]);
+
+        try {
+            $client->post('/api/test');
+            $this->fail('Expected ApiException was not thrown.');
+        } catch (ApiException $e) {
+            $this->assertStringContainsString('Upstream failure', $e->getMessage());
+        }
     }
 
     /**

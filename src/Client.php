@@ -373,8 +373,8 @@ class Client
         if ($status < 200 || $status >= 300) {
             $contents = $response->getBody()->getContents();
             $errorData = $this->decode($contents);
-            $message = is_array($errorData) && isset($errorData['error'])
-                ? (string) $errorData['error']
+            $message = is_array($errorData) && array_key_exists('error', $errorData)
+                ? self::stringifyError($errorData['error'])
                 : sprintf('SillyTavern API error (HTTP %d): %s', $status, $contents);
 
             throw new ApiException($message, $status, $contents);
@@ -406,6 +406,40 @@ class Client
         $data = json_decode($contents, true);
 
         return is_array($data) ? $data : $contents;
+    }
+
+    /**
+     * Convert an arbitrary API "error" value into a safe, readable string.
+     *
+     * SillyTavern/OpenAI-style errors may be a scalar, or a structured object
+     * such as {"message": "...", "code": "..."}. Casting an array directly to
+     * string emits an E_WARNING, which webman's error handler promotes to an
+     * ErrorException. This method extracts the human-readable message when
+     * present and falls back to a JSON representation otherwise.
+     */
+    private static function stringifyError(mixed $error): string
+    {
+        if (is_array($error)) {
+            if (isset($error['message']) && is_scalar($error['message'])) {
+                return (string) $error['message'];
+            }
+
+            $encoded = json_encode($error, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+            return is_string($encoded) ? $encoded : 'Unknown API error';
+        }
+
+        if (is_scalar($error)) {
+            return (string) $error;
+        }
+
+        if ($error === null) {
+            return 'null';
+        }
+
+        $encoded = json_encode($error, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+        return is_string($encoded) ? $encoded : 'Unknown API error';
     }
 
     /**
