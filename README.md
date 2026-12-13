@@ -6,7 +6,7 @@ A PHP 8.1+ SDK for the [SillyTavern] HTTP API. It handles session cookies and CS
 
 - PHP 8.1 or newer
 - Composer
-- Guzzle 7 (installed automatically)
+- Guzzle 7 or 8 (installed automatically)
 
 ## Installation
 
