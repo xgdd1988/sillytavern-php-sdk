@@ -45,6 +45,27 @@ class Client
      */
     private static array $sharedClients = [];
 
+    /** @var list<string> Default case-insensitive regexes for upstream moderation rejections. */
+    public const DEFAULT_REJECTED_REPLY_PATTERNS = [
+        '/inappropriate\s+input\s*\/\s*output\s+rejected(?:\s+for\s+security\s+reasons)?[.!。]*/i',
+        '/rejected\s+for\s+security\s+reasons[.!。]*/i',
+    ];
+
+    /** Strip matched rejection text from the reply and return the rest (default). */
+    public const REJECT_MODE_STRIP = 'strip';
+
+    /** Throw ContentRejectedException; the rejected text is never saved. */
+    public const REJECT_MODE_THROW = 'throw';
+
+    /** Return a replacement string instead of the original reply. */
+    public const REJECT_MODE_REPLACE = 'replace';
+
+    /**
+     * Only Unicode letters (incl. Chinese), digits, underscore and hyphen are
+     * allowed in chat file names. Everything else is stripped.
+     */
+    public const CHAT_FILENAME_ALLOWED_PATTERN = '/[^\p{L}\p{N}_-]/u';
+
     private readonly string $baseUrl;
     private readonly HttpClient $http;
     private readonly CookieJar $cookieJar;
@@ -53,12 +74,22 @@ class Client
     private bool $loggedIn = false;
     private ?string $sharedName = null;
 
+    /** @var list<string> */
+    private array $rejectedReplyPatterns = self::DEFAULT_REJECTED_REPLY_PATTERNS;
+
+    private string $rejectedReplyMode = self::REJECT_MODE_STRIP;
+
+    private string $rejectedReplyReplacement = '';
+
     /** @var array<string, AbstractResource> */
     private array $resources = [];
 
     /**
      * @param string                $baseUrl    e.g. http://192.168.1.120:8000 (no trailing /api)
      * @param array<string, mixed>  $options    Guzzle client options (timeout, verify, headers, ...)
+     *                                          plus optional "rejected_reply_patterns" => list<string> of regexes,
+     *                                          "rejected_reply_mode" => "strip"|"throw"|"replace",
+     *                                          "rejected_reply_replacement" => string
      */
     public function __construct(
         string $baseUrl,
@@ -66,6 +97,25 @@ class Client
     ) {
         $this->baseUrl = rtrim($baseUrl, '/');
         $this->cookieJar = new CookieJar();
+
+        if (array_key_exists('rejected_reply_patterns', $options)) {
+            $patterns = $options['rejected_reply_patterns'];
+            if (!is_array($patterns)) {
+                throw new SillyTavernException('rejected_reply_patterns must be an array of regex strings.');
+            }
+            $this->setRejectedReplyPatterns($patterns);
+            unset($options['rejected_reply_patterns']);
+        }
+
+        if (array_key_exists('rejected_reply_mode', $options)) {
+            $this->setRejectedReplyMode((string) $options['rejected_reply_mode']);
+            unset($options['rejected_reply_mode']);
+        }
+
+        if (array_key_exists('rejected_reply_replacement', $options)) {
+            $this->setRejectedReplyReplacement((string) $options['rejected_reply_replacement']);
+            unset($options['rejected_reply_replacement']);
+        }
 
         $defaults = [
             'base_uri' => $this->baseUrl . '/',
@@ -79,6 +129,97 @@ class Client
         ];
 
         $this->http = new HttpClient(array_replace_recursive($defaults, $options));
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getRejectedReplyPatterns(): array
+    {
+        return $this->rejectedReplyPatterns;
+    }
+
+    /**
+     * Replace the regexes used to detect upstream moderation rejections.
+     * Set to an empty array to disable this guard.
+     *
+     * @param array<mixed> $patterns
+     */
+    public function setRejectedReplyPatterns(array $patterns): void
+    {
+        $normalized = [];
+        foreach ($patterns as $pattern) {
+            if (!is_string($pattern) || $pattern === '') {
+                throw new SillyTavernException('Each rejected_reply_patterns entry must be a non-empty string.');
+            }
+            if (@preg_match($pattern, '') === false) {
+                throw new SillyTavernException(sprintf('Invalid rejected_reply_patterns regex: %s', $pattern));
+            }
+            $normalized[] = $pattern;
+        }
+
+        $this->rejectedReplyPatterns = $normalized;
+    }
+
+    public function getRejectedReplyMode(): string
+    {
+        return $this->rejectedReplyMode;
+    }
+
+    public function setRejectedReplyMode(string $mode): void
+    {
+        if (
+            $mode !== self::REJECT_MODE_STRIP
+            && $mode !== self::REJECT_MODE_THROW
+            && $mode !== self::REJECT_MODE_REPLACE
+        ) {
+            throw new SillyTavernException(
+                sprintf(
+                    'rejected_reply_mode must be "%s", "%s" or "%s".',
+                    self::REJECT_MODE_STRIP,
+                    self::REJECT_MODE_THROW,
+                    self::REJECT_MODE_REPLACE
+                )
+            );
+        }
+
+        $this->rejectedReplyMode = $mode;
+    }
+
+    public function getRejectedReplyReplacement(): string
+    {
+        return $this->rejectedReplyReplacement;
+    }
+
+    public function setRejectedReplyReplacement(string $replacement): void
+    {
+        $this->rejectedReplyReplacement = $replacement;
+    }
+
+    /**
+     * Normalize a chat file name (without .jsonl) to characters safe for both
+     * SillyTavern and URLs: Unicode letters (incl. Chinese), digits, "_" and "-".
+     * Also strips a trailing ".jsonl" if callers accidentally pass one.
+     *
+     * @throws SillyTavernException when a non-empty input has no allowed characters left
+     */
+    public static function sanitizeChatFilename(string $file): string
+    {
+        $file = trim($file);
+        if ($file === '') {
+            return '';
+        }
+
+        $file = preg_replace('/\.jsonl$/i', '', $file) ?? $file;
+        $cleaned = preg_replace(self::CHAT_FILENAME_ALLOWED_PATTERN, '', $file) ?? $file;
+
+        if ($cleaned === '') {
+            throw new SillyTavernException(
+                sprintf('Chat file name "%s" contains no allowed characters (letters, digits, _, -).', $file)
+            );
+        }
+
+        return $cleaned;
     }
 
     /**
